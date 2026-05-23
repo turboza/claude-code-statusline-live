@@ -38,13 +38,14 @@ Each is a small addition users can ask for. Default install is line 1 (model · 
 
 | Widget | Sample | What it shows |
 |---|---|---|
-| Model | `claude-sonnet-4-6` | Model display name |
+| Model (shortened) | `Sonnet 4.6` | `model.display_name` stripped of `(1M context)` suffix and mapped to friendly short forms via `short_model()` |
 | Context bar | `ctx ████░░░░░░ 42%` | Context % with green→yellow→red threshold colors |
-| Session cost | `$4.66` | Cumulative session cost |
-| Per-prompt delta | `(+$0.2554)` | Live cost of current prompt; hook-driven baseline |
-| Rate limits | `5h:15% 7d:8%` | 5-hour and 7-day buckets, colored |
+| Session cost | `$4.66` | Cumulative session cost, cyan |
+| Per-prompt delta | `(+$0.2554)` | Live cost of current prompt. Color-tiered: green <$0.05, yellow <$0.20, red ≥$0.20. Baseline reset by `Stop` hook (see learning 05) |
+| Rate limits | `5h:15% 7d:8%` | 5-hour and 7-day buckets, color-tiered |
 | Repo + branch | `acme/widget main*` | Parsed from `git remote`; `*` = dirty |
-| Cost per line | `$0.018/ln` | Session cost ÷ lines changed (efficiency dial) |
+| Cost per line | `$0.018/ln` | Session cost ÷ lines changed. Color-tiered: green <$0.01, yellow <$0.05, red ≥$0.05 (high = inefficient) |
+| Cache hit rate | `cache 98%` | `cache_read / (input + cache_creation + cache_read)` aggregated from the JSONL transcript. Color-tiered: green ≥80%, yellow ≥50%, dim below |
 
 ### Optional add-ons users can request
 
@@ -92,12 +93,12 @@ These come from real corruption bugs. Full stories in [`docs/learnings/`](docs/l
 
 ## Per-prompt cost mechanics
 
-The script is stateless except for one tiny piece of state: `/tmp/claude-statusline-${session_id}-promptbaseline` holds the `cost.total_cost_usd` value at the moment of the most recent prompt submission.
+The script is stateless except for one tiny piece of state: `/tmp/claude-statusline-${session_id}-promptbaseline` holds the `cost.total_cost_usd` value as of the most recent prompt boundary.
 
-- The `UserPromptSubmit` hook deletes this file
-- The statusline writes the current cost into it on the first render after deletion
-- All subsequent renders compute `delta = current_cost - baseline`
-- Bumping `refreshInterval` (default 3s here) controls how live the ticker feels
+- The **`Stop` hook** (`~/.claude/clear-prompt-baseline.sh`) deletes this file when Claude finishes responding. **Do NOT use `UserPromptSubmit`** — queued prompts will reset the baseline mid-prompt and corrupt the delta (see [docs/learnings/05](docs/learnings/05-hook-timing-prompt-queue.md)).
+- The statusline writes the current cost into the baseline file on the first render after deletion (lazy-init), so a brand-new session works without any `Stop` event having fired.
+- All subsequent renders compute `delta = current_cost - baseline`.
+- Bumping `refreshInterval` (default 3s here) controls how live the ticker feels.
 
 If you change this mechanism, keep it stateless from the script's perspective — never write state from the statusline that would diverge across sessions.
 

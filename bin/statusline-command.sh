@@ -33,12 +33,30 @@ cost=$(jq_get '.cost.total_cost_usd')
 lines_added=$(jq_get '.cost.total_lines_added')
 lines_removed=$(jq_get '.cost.total_lines_removed')
 session_id=$(jq_get '.session_id')
+transcript_path=$(jq_get '.transcript_path')
+
+# Shorten model.display_name. Strips trailing "(1M context)" style suffixes
+# (ccstatusline-style) and maps the long Anthropic identifiers to friendly
+# short forms — "claude-sonnet-4-6" → "Sonnet 4.6".
+short_model() {
+  local n="${1%% (*}"            # strip "(1M context)" etc.
+  n="${n#claude-}"
+  case "$n" in
+    opus-4-7*|*Opus*4.7*)     echo "Opus 4.7" ;;
+    opus-4-6*|*Opus*4.6*)     echo "Opus 4.6" ;;
+    sonnet-4-6*|*Sonnet*4.6*) echo "Sonnet 4.6" ;;
+    sonnet-4-5*|*Sonnet*4.5*) echo "Sonnet 4.5" ;;
+    haiku-4-5*|*Haiku*4.5*)   echo "Haiku 4.5" ;;
+    *) echo "$1" | sed 's/ *(.*)$//' ;;
+  esac
+}
 
 segments=()
 
 # ── model (magenta) ───────────────────────────────────────────────────────────
 if [ -n "$model" ]; then
-  seg="${MAGENTA}${model}${RESET}"
+  model_short=$(short_model "$model")
+  seg="${MAGENTA}${model_short}${RESET}"
   [ -n "$effort" ]         && seg="${seg} ${DIM}[${effort}]${RESET}"
   [ "$thinking" = "true" ] && seg="${seg} ${DIM}[think]${RESET}"
   segments+=("$seg")
@@ -65,30 +83,34 @@ fi
 cpl_seg=""
 if [ -n "$cost" ]; then
   cost_fmt=$(printf '%.2f' "$cost")
-  seg="${DIM}\$${RESET}${cost_fmt}"
+  seg="${DIM}\$${RESET}${CYAN}${cost_fmt}${RESET}"
 
-  # per-prompt cost: baseline is reset by UserPromptSubmit hook
-  # (~/.claude/clear-prompt-baseline.sh deletes this file on each prompt).
-  # First statusline call after a prompt writes current cost as baseline;
-  # subsequent calls show delta — live-accumulating while Claude works.
+  # per-prompt cost: baseline is reset by the Stop hook
+  # (~/.claude/clear-prompt-baseline.sh fires when Claude finishes responding,
+  # so queued prompts don't break the meter — see docs/learnings/05).
   baseline_file="/tmp/claude-statusline-${session_id:-default}-promptbaseline"
   if [ ! -f "$baseline_file" ]; then
     printf '%s' "$cost" > "$baseline_file"
   fi
   baseline=$(cat "$baseline_file" 2>/dev/null || echo "$cost")
   delta=$(awk "BEGIN { d = $cost - $baseline; printf \"%.4f\", (d > 0 ? d : 0) }")
-  delta_nonzero=$(awk "BEGIN { print ($delta > 0.0001 ? 1 : 0) }")
-  if [ "$delta_nonzero" = "1" ]; then
-    seg="${seg} ${DIM}(+\$${RESET}$(printf '%.4f' "$delta")${DIM})${RESET}"
+  if   awk "BEGIN { exit !($delta >= 0.20) }"; then delta_color=$RED
+  elif awk "BEGIN { exit !($delta >= 0.05) }"; then delta_color=$YELLOW
+  else                                              delta_color=$GREEN
   fi
+  seg="${seg} ${DIM}(+\$${RESET}${delta_color}${delta}${DIM})${RESET}"
 
   segments+=("$seg")
 
-  # cost-per-line (for line 2)
+  # cost-per-line (for line 2) — green/yellow/red by efficiency
   total_lines=$(( ${lines_added:-0} + ${lines_removed:-0} ))
   if [ "$total_lines" -gt 0 ]; then
     cpl=$(awk "BEGIN { printf \"%.3f\", $cost / $total_lines }")
-    cpl_seg="${DIM}\$${RESET}${cpl}${DIM}/ln${RESET}"
+    if   awk "BEGIN { exit !($cpl >= 0.05) }"; then cpl_color=$RED
+    elif awk "BEGIN { exit !($cpl >= 0.01) }"; then cpl_color=$YELLOW
+    else                                            cpl_color=$GREEN
+    fi
+    cpl_seg="${DIM}\$${RESET}${cpl_color}${cpl}${DIM}/ln${RESET}"
   fi
 fi
 
@@ -116,6 +138,29 @@ fi
 if [ -n "$cpl_seg" ]; then
   [ -n "$line2" ] && line2="${line2} ${DIM}|${RESET} "
   line2="${line2}${cpl_seg}"
+fi
+
+# ── cache rate (line 2) ───────────────────────────────────────────────────────
+# Aggregates assistant message usage from the JSONL transcript:
+#   cache_read / (input + cache_creation + cache_read)
+# Higher = more context served from prompt cache (cheaper, faster).
+if [ -n "$transcript_path" ] && [ -f "$transcript_path" ]; then
+  cache_rate=$(jq -rs '
+    [.[] | select(.message.usage?) | .message.usage] as $u
+    | (($u | map(.input_tokens // 0) | add) // 0) as $i
+    | (($u | map(.cache_creation_input_tokens // 0) | add) // 0) as $cc
+    | (($u | map(.cache_read_input_tokens // 0) | add) // 0) as $cr
+    | ($i + $cc + $cr) as $total
+    | if $total > 0 then (($cr / $total) * 100 | round) else empty end
+  ' "$transcript_path" 2>/dev/null)
+  if [ -n "$cache_rate" ]; then
+    if   [ "$cache_rate" -ge 80 ]; then c=$GREEN
+    elif [ "$cache_rate" -ge 50 ]; then c=$YELLOW
+    else                                  c=$DIM
+    fi
+    [ -n "$line2" ] && line2="${line2} ${DIM}|${RESET} "
+    line2="${line2}${DIM}cache${RESET} ${c}${cache_rate}%${RESET}"
+  fi
 fi
 
 # ── rate limits ───────────────────────────────────────────────────────────────

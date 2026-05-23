@@ -5,20 +5,21 @@
 Two lines. Top line is high-frequency information you glance at constantly; bottom line is contextual stuff (where you are, what efficiency you're at).
 
 ```
-claude-sonnet-4-6 | ctx ████░░░░░░ 42% | $4.66 (+$0.2554) | 5h:15% 7d:8%
-acme/widget main* | $0.018/ln
+Sonnet 4.6 | ctx ████░░░░░░ 42% | $4.66 (+$0.2554) | 5h:15% 7d:8%
+acme/widget main* | $0.018/ln | cache 98%
 ```
 
 | Field | Source | Why |
 |---|---|---|
-| Model name | `model.display_name` | Always know what you're paying for |
+| Model name (shortened) | `model.display_name` via `short_model()` | Always know what you're paying for; long Anthropic IDs get mapped to readable short forms |
 | Context bar | `context_window.used_percentage` | Visual fuel gauge, colored green/yellow/red |
-| `$4.66` | `cost.total_cost_usd` | Running session total |
-| `(+$0.2554)` | computed delta vs prompt baseline | Live per-prompt cost, ticks up while Claude works |
+| `$4.66` | `cost.total_cost_usd` (cyan) | Running session total |
+| `(+$0.2554)` | computed delta vs `Stop`-hook-reset baseline | Live per-prompt cost; color-tiered green/yellow/red |
 | Rate limits | `rate_limits.five_hour`, `rate_limits.seven_day` | Don't surprise yourself with hitting the limit |
 | Repo / branch | `git` from `cwd` | Like a p10k prompt — know your context |
 | `*` | git dirty check | Uncommitted state |
-| `$0.018/ln` | `total_cost / (added + removed)` | Efficiency dial — high means lots of cost, few lines |
+| `$0.018/ln` | `total_cost / (added + removed)`, color-tiered | Efficiency dial — high = lots of cost, few lines |
+| `cache 98%` | aggregated from JSONL transcript usage | Prompt cache hit rate; higher = cheaper context replay |
 
 ## The per-prompt cost meter
 
@@ -34,30 +35,34 @@ One temp file per session: `/tmp/claude-statusline-${session_id}-promptbaseline`
 User types prompt → ENTER
         │
         ▼
-UserPromptSubmit hook fires
+Statusline render (next tick)
+        │
+        ├── no baseline file? → lazy-init: write current cost
+        ▼
+Claude works, refresh tick (every 3s)
+        │
+        ├── delta = current - baseline → show (+$0.0400) live
+        ▼
+Claude finishes → Stop hook fires
         │
         └── deletes baseline file
         ▼
-Claude begins work, statusline renders
+Next render
         │
-        ├── baseline file missing → write current cost into it, no (+$) shown yet
+        ├── baseline missing → lazy-init at current cost → delta = 0
         ▼
-Refresh tick (every 3s)
+User submits next prompt (or one was already queued)
         │
-        ├── baseline file exists → delta = current - baseline → show (+$0.0400)
-        ▼
-Claude finishes, more refreshes
-        │
-        ├── delta stops growing, value stays visible until next prompt
-        ▼
-User types next prompt → ENTER
-        │
-        └── hook deletes baseline → cycle restarts
+        └── delta starts at 0, grows during prompt-2's work
 ```
+
+### Why `Stop` and not `UserPromptSubmit`?
+
+Claude Code lets you **queue prompts** while one is running. `UserPromptSubmit` fires immediately on every submit, so queuing would reset the baseline mid-prompt-1 and merge prompt-1's tail into prompt-2's delta. `Stop` fires when Claude finishes responding — the clean boundary between prompts regardless of how many were queued. Full trace and failure mode in [learnings/05](learnings/05-hook-timing-prompt-queue.md).
 
 ### Why not detect prompt boundary inside the statusline?
 
-The statusline JSON doesn't expose "is this a new prompt?". You could read `transcript_path` and count user messages, but that's a file read on every render. A hook is cleaner — it fires exactly once per prompt, by definition.
+The statusline JSON doesn't expose "is this a new prompt?". You could count user messages in the JSONL transcript, but that's a file read on every render. A hook is cleaner — fires exactly once per response boundary, by definition.
 
 ### Why a temp file instead of an env var?
 

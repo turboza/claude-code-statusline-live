@@ -3,14 +3,16 @@
 A Claude Code statusline with a **live per-prompt cost meter** — the running cost ticks up in real time while Claude works, then resets when you submit a new prompt.
 
 ```
-claude-sonnet-4-6 | ctx ████░░░░░░ 42% | $4.66 (+$0.2554) | 5h:15% 7d:8%
-acme/widget main | $0.018/ln
+Sonnet 4.6 | ctx ████░░░░░░ 42% | $4.66 (+$0.2554) | 5h:15% 7d:8%
+acme/widget main | $0.018/ln | cache 98%
 ```
 
-- `$4.66` — running session total
-- `(+$0.2554)` — what the **current prompt** has spent so far; live-updates every 3s while Claude works; resets on next prompt
-- `$0.018/ln` — session cost per line of code changed (efficiency dial)
-- Plus model, context bar, rate limits (5h / 7d), repo, branch, dirty marker
+- **Model name shortened** — `claude-sonnet-4-6 (1M context)` → `Sonnet 4.6`
+- `$4.66` — running session total (cyan)
+- `(+$0.2554)` — what the **current prompt** has spent so far; live-updates every 3s while Claude works; resets when Claude finishes responding. Color-tiered: green <$0.05, yellow <$0.20, red ≥$0.20
+- `$0.018/ln` — session cost per line of code changed (efficiency dial, color-tiered)
+- `cache 98%` — prompt cache hit rate from the JSONL transcript (higher = cheaper context replay)
+- Plus context bar, rate limits (5h / 7d), repo, branch, dirty marker
 
 ## Install — paste this into Claude Code
 
@@ -34,13 +36,14 @@ Default install (line 1 + line 2):
 
 | Widget | Sample |
 |---|---|
-| Model | `claude-sonnet-4-6` |
+| Model (shortened) | `Sonnet 4.6` |
 | Context bar | `ctx ████░░░░░░ 42%` |
 | Session cost | `$4.66` |
-| Per-prompt delta | `(+$0.2554)` |
+| Per-prompt delta (color-tiered) | `(+$0.2554)` |
 | Rate limits | `5h:15% 7d:8%` |
 | Repo + branch | `acme/widget main*` |
-| Cost per line | `$0.018/ln` |
+| Cost per line (color-tiered) | `$0.018/ln` |
+| Cache hit rate | `cache 98%` |
 
 Optional add-ons (ask Claude to include any):
 
