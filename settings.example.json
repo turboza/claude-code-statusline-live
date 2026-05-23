@@ -5,7 +5,7 @@
     "refreshInterval": 3
   },
   "hooks": {
-    "Stop": [
+    "UserPromptSubmit": [
       {
         "hooks": [
           {

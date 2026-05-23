@@ -85,37 +85,11 @@ if [ -n "$cost" ]; then
   cost_fmt=$(printf '%.2f' "$cost")
   seg="${DIM}\$${RESET}${CYAN}${cost_fmt}${RESET}"
 
-  # Per-prompt cost meter with freeze-on-stop + auto-reset on new prompt.
-  # Three files coordinate the Stop hook and the statusline:
-  #   lastcost  — current cost; written every render, read by Stop hook
-  #   stopmarker — cost at moment of last Stop; presence = "frozen state"
-  #   baseline   — start-of-current-prompt cost; delta = current - baseline
-  #
-  # Lifecycle:
-  #  Active prompt:  no stopmarker → delta ticks up
-  #  Claude stops:   Stop hook copies lastcost → stopmarker (delta freezes,
-  #                  baseline unchanged, cost stops growing)
-  #  New prompt:     cost grows past stopmarker → baseline := stopmarker,
-  #                  delete stopmarker → delta = 0, ticks up again
-  prefix="/tmp/claude-statusline-${session_id:-default}"
-  baseline_file="${prefix}-promptbaseline"
-  lastcost_file="${prefix}-lastcost"
-  stop_marker="${prefix}-stopmarker"
-
-  printf '%s' "$cost" > "$lastcost_file"
-
-  if [ -f "$stop_marker" ]; then
-    stop_cost=$(cat "$stop_marker" 2>/dev/null)
-    if [ -z "$stop_cost" ]; then
-      # Hook fired before any render — fill it now and stay frozen this tick
-      printf '%s' "$cost" > "$stop_marker"
-    elif awk "BEGIN { exit !($cost > $stop_cost) }"; then
-      # Cost grew past the stop point → new prompt started
-      printf '%s' "$stop_cost" > "$baseline_file"
-      rm -f "$stop_marker"
-    fi
-  fi
-
+  # per-prompt cost: baseline reset by UserPromptSubmit hook
+  # (~/.claude/clear-prompt-baseline.sh deletes this file each prompt).
+  # Lazy-init at current cost if missing, so a brand-new session works
+  # without any hook event having fired yet.
+  baseline_file="/tmp/claude-statusline-${session_id:-default}-promptbaseline"
   if [ ! -f "$baseline_file" ]; then
     printf '%s' "$cost" > "$baseline_file"
   fi
@@ -171,7 +145,20 @@ fi
 # Aggregates assistant message usage from the JSONL transcript:
 #   cache_read / (input + cache_creation + cache_read)
 # Higher = more context served from prompt cache (cheaper, faster).
+#
+# Includes subagent transcripts — when Task tool spawns a subagent, its
+# transcript lives at {transcript_path%.jsonl}/subagents/agent-*.jsonl
+# and contains its own .message.usage blocks. Excluding them undercounts
+# real work substantially (subagents can do 20×+ the input tokens of the
+# main session).
 if [ -n "$transcript_path" ] && [ -f "$transcript_path" ]; then
+  transcripts=("$transcript_path")
+  subagent_dir="${transcript_path%.jsonl}/subagents"
+  if [ -d "$subagent_dir" ]; then
+    for f in "$subagent_dir"/agent-*.jsonl; do
+      [ -f "$f" ] && transcripts+=("$f")
+    done
+  fi
   cache_rate=$(jq -rs '
     [.[] | select(.message.usage?) | .message.usage] as $u
     | (($u | map(.input_tokens // 0) | add) // 0) as $i
@@ -179,7 +166,7 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ]; then
     | (($u | map(.cache_read_input_tokens // 0) | add) // 0) as $cr
     | ($i + $cc + $cr) as $total
     | if $total > 0 then (($cr / $total) * 100 | round) else empty end
-  ' "$transcript_path" 2>/dev/null)
+  ' "${transcripts[@]}" 2>/dev/null)
   if [ -n "$cache_rate" ]; then
     if   [ "$cache_rate" -ge 80 ]; then c=$GREEN
     elif [ "$cache_rate" -ge 50 ]; then c=$YELLOW

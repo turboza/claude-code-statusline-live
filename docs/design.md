@@ -29,34 +29,30 @@ This is the unique feature. Existing statuslines show session totals; this one i
 
 One temp file per session: `/tmp/claude-statusline-${session_id}-promptbaseline`. Holds a single number: `cost.total_cost_usd` at the moment the most recent prompt started.
 
-### Lifecycle (three-state machine)
+### Lifecycle
 
 ```
-ACTIVE                          FROZEN                           RESET → ACTIVE
-─────────                       ─────────                        ──────────────
-no marker file                  marker file written              cost grew past marker
-delta = cost - baseline         (Stop hook fired)                baseline := marker
-ticks up live                   cost not changing                marker deleted
-                                delta shows final value          delta = small new value
-                                                                 ticks up again
+User submits prompt → ENTER
+        │
+        ▼
+UserPromptSubmit hook deletes baseline file
+        │
+        ▼
+Statusline render
+        │
+        ├── baseline missing → lazy-init at current cost → delta = $0.0000
+        │
+        ▼
+Claude works, cost grows
+        │
+        └── delta = cost - baseline → ticks up live every 3s
 ```
 
-Each refresh tick (3s), the statusline:
-1. Writes current cost to `lastcost` file (for the Stop hook to read)
-2. If marker exists:
-   - If `cost > marker` → reset baseline, delete marker (transition to new prompt)
-   - Else → leave baseline alone (frozen)
-3. Lazy-init baseline if missing
-4. `delta = cost - baseline`, render
+That's it. One temp file, one hook, one state transition.
 
-### Why `Stop` and freeze-marker, not `UserPromptSubmit` and delete-on-reset?
+### Known limitation: queued prompts
 
-Two failure modes to avoid simultaneously:
-
-1. **Queue race.** `UserPromptSubmit` fires when the user presses Enter, even for prompts that get queued behind a running one. Resetting the baseline then merges the running prompt's tail into the queued prompt's delta. Wrong boundary.
-2. **Vanishing total.** Naively deleting the baseline on `Stop` wipes the delta to $0.0000 the instant Claude finishes — the user never gets to read the final cost of the prompt.
-
-The freeze-marker design fixes both. The boundary is "cost grew past where it was when Claude last stopped", which is queue-agnostic AND preserves the final value during the idle window between prompts. Full failure trace and design rationale in [learnings/05](learnings/05-hook-timing-prompt-queue.md).
+If you queue prompt-2 while prompt-1 is still running, `UserPromptSubmit` fires the moment you press Enter, and the baseline resets mid-prompt-1. Prompt-1's remaining cost then bleeds into prompt-2's delta. A `Stop`-hook freeze-marker design was implemented to handle this, but the three-file coordination scheme made debugging painful when something went wrong. Reverted to the simple version. The full attempt and the rationale for reverting are in [learnings/05](learnings/05-hook-timing-prompt-queue.md) — keep them as a reminder before re-introducing complexity.
 
 ### Why not detect prompt boundary inside the statusline?
 
