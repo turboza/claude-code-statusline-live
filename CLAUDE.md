@@ -93,14 +93,27 @@ These come from real corruption bugs. Full stories in [`docs/learnings/`](docs/l
 
 ## Per-prompt cost mechanics
 
-The script is stateless except for one tiny piece of state: `/tmp/claude-statusline-${session_id}-promptbaseline` holds the `cost.total_cost_usd` value as of the most recent prompt boundary.
+The meter has three states: **active** (ticking up), **frozen** (Claude stopped, showing final value), **reset** (new prompt detected, baseline replaced).
 
-- The **`Stop` hook** (`~/.claude/clear-prompt-baseline.sh`) deletes this file when Claude finishes responding. **Do NOT use `UserPromptSubmit`** — queued prompts will reset the baseline mid-prompt and corrupt the delta (see [docs/learnings/05](docs/learnings/05-hook-timing-prompt-queue.md)).
-- The statusline writes the current cost into the baseline file on the first render after deletion (lazy-init), so a brand-new session works without any `Stop` event having fired.
-- All subsequent renders compute `delta = current_cost - baseline`.
-- Bumping `refreshInterval` (default 3s here) controls how live the ticker feels.
+Three temp files coordinate the `Stop` hook and the statusline:
 
-If you change this mechanism, keep it stateless from the script's perspective — never write state from the statusline that would diverge across sessions.
+| File | Written by | Purpose |
+|---|---|---|
+| `${prefix}-lastcost` | statusline (every render) | Hooks can't see cost; this file is the IPC bridge |
+| `${prefix}-stopmarker` | Stop hook | Cost at the moment Claude last stopped. Presence = frozen state |
+| `${prefix}-promptbaseline` | statusline | Cost at the start of the current prompt |
+
+Where `${prefix} = /tmp/claude-statusline-${session_id:-default}`.
+
+**State machine** (see [docs/learnings/05](docs/learnings/05-hook-timing-prompt-queue.md) for the full trace):
+
+- **No marker** → active. `delta = cost - baseline` ticks up.
+- **Marker present, cost == marker** → frozen. Cost isn't growing, so the displayed delta stays at the prompt's final value. User can read it.
+- **Marker present, cost > marker** → new prompt has started (cost can only grow when Claude is processing). Reset: `baseline := marker`, delete marker, delta restarts at the new prompt's tiny initial value.
+
+**Hook rule:** use `Stop`. Do NOT use `UserPromptSubmit` — queuing a prompt while one runs would reset the baseline mid-prompt-1 and merge prompt-1's tail into prompt-2.
+
+If you change this, keep it stateless from the statusline's perspective — never write divergent per-session state from the statusline itself beyond these three temp files.
 
 ---
 

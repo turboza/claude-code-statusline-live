@@ -85,10 +85,37 @@ if [ -n "$cost" ]; then
   cost_fmt=$(printf '%.2f' "$cost")
   seg="${DIM}\$${RESET}${CYAN}${cost_fmt}${RESET}"
 
-  # per-prompt cost: baseline is reset by the Stop hook
-  # (~/.claude/clear-prompt-baseline.sh fires when Claude finishes responding,
-  # so queued prompts don't break the meter — see docs/learnings/05).
-  baseline_file="/tmp/claude-statusline-${session_id:-default}-promptbaseline"
+  # Per-prompt cost meter with freeze-on-stop + auto-reset on new prompt.
+  # Three files coordinate the Stop hook and the statusline:
+  #   lastcost  — current cost; written every render, read by Stop hook
+  #   stopmarker — cost at moment of last Stop; presence = "frozen state"
+  #   baseline   — start-of-current-prompt cost; delta = current - baseline
+  #
+  # Lifecycle:
+  #  Active prompt:  no stopmarker → delta ticks up
+  #  Claude stops:   Stop hook copies lastcost → stopmarker (delta freezes,
+  #                  baseline unchanged, cost stops growing)
+  #  New prompt:     cost grows past stopmarker → baseline := stopmarker,
+  #                  delete stopmarker → delta = 0, ticks up again
+  prefix="/tmp/claude-statusline-${session_id:-default}"
+  baseline_file="${prefix}-promptbaseline"
+  lastcost_file="${prefix}-lastcost"
+  stop_marker="${prefix}-stopmarker"
+
+  printf '%s' "$cost" > "$lastcost_file"
+
+  if [ -f "$stop_marker" ]; then
+    stop_cost=$(cat "$stop_marker" 2>/dev/null)
+    if [ -z "$stop_cost" ]; then
+      # Hook fired before any render — fill it now and stay frozen this tick
+      printf '%s' "$cost" > "$stop_marker"
+    elif awk "BEGIN { exit !($cost > $stop_cost) }"; then
+      # Cost grew past the stop point → new prompt started
+      printf '%s' "$stop_cost" > "$baseline_file"
+      rm -f "$stop_marker"
+    fi
+  fi
+
   if [ ! -f "$baseline_file" ]; then
     printf '%s' "$cost" > "$baseline_file"
   fi

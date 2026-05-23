@@ -1,52 +1,98 @@
-# 05 — Hook timing: why `Stop` beats `UserPromptSubmit` for per-prompt cost
+# 05 — Hook timing, queued prompts, and freeze-on-stop
 
-## The wrong choice
+The per-prompt cost meter has three things to get right:
 
-The first implementation reset the per-prompt baseline on `UserPromptSubmit`. Intuitive: "user submits a prompt → start a new cost meter." But Claude Code lets you **queue prompts while one is still running**, and `UserPromptSubmit` fires the moment you press Enter — not when the queued prompt actually starts processing.
+1. **Tick up live** while Claude works on the current prompt
+2. **Freeze at the final value** when Claude stops so the user can actually see what the prompt cost
+3. **Auto-reset to $0.0000** when the next prompt starts — even if multiple were queued
 
-### Failure trace
+This was rebuilt twice before landing on a design that handles all three.
 
-| Time | Event | Cost | Baseline | Delta shown |
+## Attempt 1: `UserPromptSubmit` hook (broken on queued prompts)
+
+Reset the baseline when the user presses Enter. Intuitive. But Claude Code fires `UserPromptSubmit` the moment you submit, even if a prompt is already running and yours is just queued. So:
+
+| Time | Event | Cost | Baseline | Delta |
 |---|---|---|---|---|
-| t=0 | User submits prompt-1 | $4.40 | $4.40 | $0.00 |
-| t=5s | Claude working | $4.50 | $4.40 | **$0.10** ← correct |
-| t=8s | User **queues** prompt-2 while prompt-1 is still running | $4.55 | **$4.55** ← reset! | $0.00 |
+| t=0 | Submit prompt-1 | $4.40 | $4.40 | $0.00 |
+| t=5s | Prompt-1 working | $4.50 | $4.40 | $0.10 ✓ |
+| t=8s | **Queue prompt-2** | $4.55 | **$4.55** ← reset! | $0.00 ✗ |
 | t=12s | Prompt-1 still finishing | $4.60 | $4.55 | $0.05 |
-| t=15s | Prompt-1 finishes, prompt-2 starts | $4.62 | $4.55 | $0.07 |
-| t=25s | Prompt-2 working | $4.78 | $4.55 | **$0.23** ← wrong: includes $0.05 of prompt-1's tail |
+| t=25s | Prompt-2 working | $4.78 | $4.55 | **$0.23 ✗** ← bleeds prompt-1's tail |
 
-The delta now reads "cost since you queued prompt-2", not "cost of prompt-2". Anything Claude spent between queuing and the prompt-1 completion bleeds into prompt-2's number.
+Wrong boundary. Discarded.
 
-## The fix: switch to `Stop`
+## Attempt 2: `Stop` hook deletes baseline (broken on freeze)
 
-The clean boundary between prompts is "when Claude stops responding". That's exactly what `Stop` fires on.
+Move the reset to `Stop` (when Claude finishes responding). The boundary is now correct for queue handling, but a different problem appears: the moment Claude stops, the baseline gets wiped and the **delta jumps to $0.0000 instantly** — the user never sees the final cost of the prompt they just sent. The most valuable read-out (post-prompt total) vanishes.
 
-### Corrected trace
-
-| Time | Event | Cost | Baseline | Delta shown |
+| Time | Event | Cost | Baseline | Delta |
 |---|---|---|---|---|
-| t=0 | Session starts, no baseline yet | $4.40 | — | — |
-| t=1s | First render, lazy-init baseline | $4.40 | $4.40 | $0.0000 |
-| t=5s | Claude working on prompt-1 | $4.50 | $4.40 | $0.10 ✓ |
-| t=8s | User queues prompt-2 | $4.55 | $4.40 | $0.15 ✓ |
-| t=15s | Prompt-1 finishes → `Stop` fires → baseline cleared | $4.62 | — | — |
-| t=15.1s | Next render, lazy-init baseline | $4.62 | $4.62 | $0.0000 |
-| t=25s | Prompt-2 working | $4.78 | $4.62 | $0.16 ✓ |
+| t=15s | Prompt-1 working | $4.60 | $4.40 | $0.20 ✓ |
+| t=15s | **Stop fires, baseline deleted** | $4.60 | — | — |
+| t=15.1s | Render, lazy-init baseline | $4.60 | $4.60 | **$0.0000 ✗** ← can't see prompt-1's total |
 
-Now the delta represents exactly one prompt's worth of work, regardless of how many prompts were queued ahead.
+Still wrong. The user wants the value to **stick around** so they can read it.
+
+## Attempt 3 (final): freeze marker + auto-detect-new-prompt
+
+The fix is to separate "Claude stopped" from "new prompt started." Three files now coordinate the hook and the statusline:
+
+| File | Written by | Read by | Purpose |
+|---|---|---|---|
+| `lastcost` | statusline every render | Stop hook | Current `cost.total_cost_usd` snapshot |
+| `stopmarker` | Stop hook | statusline | Cost at the moment Claude last stopped |
+| `promptbaseline` | statusline | statusline | Cost at the start of the current prompt |
+
+**State machine:**
+
+```
+  no marker     ────────────────────►   ACTIVE
+                                        delta = cost - baseline, ticks up
+                                        │
+                                        │ Stop hook copies lastcost → marker
+                                        ▼
+  marker present, cost == marker ───►   FROZEN
+                                        delta unchanged from final value
+                                        │
+                                        │ cost grows past marker
+                                        ▼ (Claude is working again on a new prompt)
+  marker present, cost > marker  ───►   RESET
+                                        baseline := marker
+                                        delete marker
+                                        delta = cost - baseline = small new value
+                                        │
+                                        ▼ (continues ticking up = back to ACTIVE)
+```
+
+**Why this works:**
+
+- **Freeze.** During the marker's life, the cost isn't changing (Claude isn't working), so `delta = current - baseline` keeps emitting the same final value. The user sees what the prompt cost.
+- **No `UserPromptSubmit` needed.** The next-prompt signal is "cost grew past the stop point". That can only happen when Claude is processing again — queue position doesn't matter.
+- **Queue safe.** Queuing prompt-2 during prompt-1 does nothing. Only when prompt-1 finishes → Stop fires → marker recorded → prompt-2 starts → cost grows → reset.
+
+**Full lifecycle trace:**
+
+| Time | Event | Cost | Baseline | Marker | Delta shown |
+|---|---|---|---|---|---|
+| t=0 | Fresh session, first render | $4.00 | $4.00 (lazy-init) | — | $0.0000 |
+| t=5s | Prompt-1 working | $4.10 | $4.00 | — | $0.10 ✓ |
+| t=10s | Prompt-1 working | $4.20 | $4.00 | — | $0.20 ✓ |
+| t=12s | User **queues** prompt-2 (no event) | $4.20 | $4.00 | — | $0.20 |
+| t=15s | Prompt-1 done, Stop fires | $4.20 | $4.00 | **$4.20** | $0.20 ✓ frozen |
+| t=20s | Idle | $4.20 | $4.00 | $4.20 | $0.20 ✓ still frozen |
+| t=22s | Prompt-2 starts processing | $4.22 | **$4.20** ← reset | — deleted | $0.02 ✓ new prompt |
+| t=25s | Prompt-2 working | $4.30 | $4.20 | — | $0.10 ✓ |
+| t=30s | Prompt-2 done, Stop fires | $4.30 | $4.20 | $4.30 | $0.10 ✓ frozen |
 
 ## Implementation notes
 
-- **Co-locate with existing `Stop` hooks.** Most users already have a `Stop` hook (notification sound, transcript copy, etc.). Add the baseline-clear command as a second entry in the same hook block — don't create a competing top-level entry.
-- **Keep lazy-init in the statusline.** The script checks if the baseline file exists and writes it if not. This handles the very first render of a session (before any `Stop` has fired) without special-casing.
-- **Don't add a `UserPromptSubmit` hook for this.** It would re-introduce the queue race. The temptation is to "reset eagerly on submit" — resist it.
+- **Statusline writes `lastcost` on every render.** Hooks don't get cost in their stdin JSON, so we use a file as the IPC.
+- **Hook falls back to an empty marker** if `lastcost` doesn't exist yet (e.g. Stop fires before any statusline render — rare but possible). Next render fills it in.
+- **`awk "BEGIN { exit !($cost > $stop_cost) }"`** for the comparison — bash arithmetic doesn't handle decimals; awk does.
+- **Three temp files per session.** Cleanup happens implicitly on `/tmp` rotation; not worth a session-end hook.
 
-## When this matters
+## When the marker doesn't get cleared
 
-This bug only manifests if you actually queue prompts. Users who wait for Claude to finish before typing the next prompt never see it. But for users who type ahead aggressively (planning, brainstorming, working through a long task list), the per-prompt cost number was meaningless under the old hook.
-
-## Adjacent: what `Stop` doesn't catch
-
-- **User cancels with Esc mid-response.** Some Claude Code versions fire `Stop` on cancel, some don't. Empirically: not a problem in practice because the next `Stop` (after the next prompt finishes) will reset the baseline anyway.
-- **Subagent boundaries.** A long prompt that spawns a subagent gets ONE `Stop` at the end. The delta includes the subagent's cost. This is the correct behavior — from the user's POV it was all one prompt.
-- **Compaction events.** Auto-compaction adds cost but no `Stop`. The delta will reflect that cost as part of the current prompt, which is also correct (you asked for the work that triggered compaction).
+- **User cancels with Esc.** Some Claude Code versions fire `Stop` on cancel, some don't. If `Stop` doesn't fire, the marker stays from the previous prompt and the statusline shows the last frozen value. When the next prompt's cost grows past the stale marker, things self-correct. Worst case: one prompt's delta is slightly inflated. Acceptable.
+- **Crash or process kill.** `/tmp` cleans on reboot. Stale files between sessions are namespaced by `session_id` so they don't interfere.
