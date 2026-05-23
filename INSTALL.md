@@ -5,7 +5,7 @@
 Open Claude Code and paste:
 
 ```
-Set up cc-statusline-live from https://github.com/<owner>/cc-statusline-live
+Set up claude-code-statusline-live from https://github.com/turboza/claude-code-statusline-live
 ```
 
 Claude reads this repo (the [README](README.md) lists default + optional components, [CLAUDE.md](CLAUDE.md) has the setup workflow and ANSI safety rules), copies the scripts to `~/.claude/`, merges `settings.json`, and tells you what it did.
@@ -15,8 +15,8 @@ After install, just keep talking to Claude — *"add the burn-rate widget"*, *"s
 ## Manual
 
 ```bash
-git clone https://github.com/<owner>/cc-statusline-live ~/code/cc-statusline-live
-cp ~/code/cc-statusline-live/bin/*.sh ~/.claude/
+git clone https://github.com/turboza/claude-code-statusline-live ~/code/claude-code-statusline-live
+cp ~/code/claude-code-statusline-live/bin/*.sh ~/.claude/
 chmod +x ~/.claude/statusline-command.sh ~/.claude/clear-prompt-baseline.sh
 ```
 
@@ -30,6 +30,6 @@ Start a new Claude Code session. Two-line statusline at the bottom. Send a promp
 
 ```bash
 rm ~/.claude/statusline-command.sh ~/.claude/clear-prompt-baseline.sh
-```
+``` 
 
 Remove the `statusLine` block and `UserPromptSubmit` hook from `~/.claude/settings.json`.

@@ -19,7 +19,7 @@ If the user pastes this repo URL and asks to set it up:
 1. **Show them the default + the component menu below.** Tell them what the default install gives (line 1: model · ctx · cost · rate limits · line 2: repo/branch · $/ln) and offer to add any optional components from the menu.
 2. **Ask which extras they want.** Use `AskUserQuestion` if multiple choices help, otherwise list and let them pick freely.
 3. **Install:**
-   - Clone or download into a working dir (suggest `~/code/cc-statusline-live`)
+   - Clone or download into a working dir (suggest `~/code/claude-code-statusline-live`)
    - Copy `bin/*.sh` to `~/.claude/`
    - `chmod +x` both scripts
    - Merge `settings.example.json` into `~/.claude/settings.json` — **merge, do not replace** (preserve existing hooks like `Stop`)

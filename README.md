@@ -1,6 +1,8 @@
-# cc-statusline-live
+# claude-code-statusline-live
 
 A Claude Code statusline with a **live per-prompt cost meter** — the running cost ticks up in real time while Claude works, then resets when you submit a new prompt.
+
+![cc-statusline-live screenshot](docs/assets/Screenshot%202026-05-23%20at%2014.30.32.png)
 
 ```
 Sonnet 4.6 | ctx ████░░░░░░ 42% | $4.66 (+$0.2554) | 5h:15% 7d:8%
@@ -17,7 +19,7 @@ acme/widget main | $0.018/ln | cache 98%
 ## Install — paste this into Claude Code
 
 ```
-Set up cc-statusline-live from https://github.com/<owner>/cc-statusline-live
+Set up claude-code-statusline-live from https://github.com/turboza/claude-code-statusline-live
 ```
 
 Claude reads the repo, shows you the optional components below, asks what you want, copies the scripts, and merges your settings. No `curl`, no `chmod`, no editing config files by hand. See [INSTALL.md](INSTALL.md) for manual setup.
