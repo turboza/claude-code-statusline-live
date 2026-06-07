@@ -27,6 +27,8 @@ cwd=$(jq_get '.workspace.current_dir')
 used_pct=$(jq_get '.context_window.used_percentage')
 five_hr_pct=$(jq_get '.rate_limits.five_hour.used_percentage')
 seven_day_pct=$(jq_get '.rate_limits.seven_day.used_percentage')
+five_hr_reset=$(jq_get '.rate_limits.five_hour.resets_at')
+seven_day_reset=$(jq_get '.rate_limits.seven_day.resets_at')
 effort=$(jq_get '.effort.level')
 thinking=$(jq_get '.thinking.enabled')
 cost=$(jq_get '.cost.total_cost_usd')
@@ -49,6 +51,16 @@ short_model() {
     haiku-4-5*|*Haiku*4.5*)   echo "Haiku 4.5" ;;
     *) echo "$1" | sed 's/ *(.*)$//' ;;
   esac
+}
+
+# Compact human duration from a minute count: "6d3h", "4h32m", "12m".
+fmt_time() {
+  local m="$1"
+  [ -z "$m" ] && return
+  if   [ "$m" -ge 1440 ]; then echo "$((m / 1440))d$(( (m % 1440) / 60 ))h"
+  elif [ "$m" -ge 60 ];   then echo "$((m / 60))h$((m % 60))m"
+  else                         echo "${m}m"
+  fi
 }
 
 segments=()
@@ -178,15 +190,24 @@ if [ -n "$transcript_path" ] && [ -f "$transcript_path" ]; then
 fi
 
 # ── rate limits ───────────────────────────────────────────────────────────────
+# Label shows time remaining until each window resets. `resets_at` is Unix
+# epoch seconds (confirmed schema); fall back to the static window name when
+# it's missing or already past.
+now=$(date +%s)
 rate=""
-for pair in "5h:$five_hr_pct" "7d:$seven_day_pct"; do
-  label="${pair%%:*}"
-  value="${pair#*:}"
+for triple in "5h:$five_hr_pct:$five_hr_reset" "7d:$seven_day_pct:$seven_day_reset"; do
+  label="${triple%%:*}"
+  rest="${triple#*:}"
+  value="${rest%%:*}"
+  reset_at="${rest#*:}"
   [ -z "$value" ] && continue
   p=$(printf '%.0f' "$value")
   if   [ "$p" -ge 85 ]; then c=$RED
   elif [ "$p" -ge 60 ]; then c=$YELLOW
   else                        c=$GREEN
+  fi
+  if [ -n "$reset_at" ] && [ "$reset_at" -gt "$now" ] 2>/dev/null; then
+    label=$(fmt_time $(( (reset_at - now) / 60 )))
   fi
   [ -n "$rate" ] && rate="${rate} "
   rate="${rate}${DIM}${label}:${RESET}${c}${p}%${RESET}"

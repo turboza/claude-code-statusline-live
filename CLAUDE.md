@@ -42,7 +42,7 @@ Each is a small addition users can ask for. Default install is line 1 (model · 
 | Context bar | `ctx ████░░░░░░ 42%` | Context % with green→yellow→red threshold colors |
 | Session cost | `$4.66` | Cumulative session cost, cyan |
 | Per-prompt delta | `(+$0.2554)` | Live cost of current prompt. Color-tiered: green <$0.05, yellow <$0.20, red ≥$0.20. Baseline reset by `Stop` hook (see learning 05) |
-| Rate limits | `5h:15% 7d:8%` | 5-hour and 7-day buckets, color-tiered |
+| Rate limits | `4h32m:15% 6d12h:8%` | 5-hour and 7-day buckets, color-tiered. Label is time remaining until each window resets, computed from `resets_at` (Unix epoch seconds) via `fmt_time()`; falls back to the static `5h`/`7d` name when `resets_at` is missing or already past |
 | Repo + branch | `acme/widget main*` | Parsed from `git remote`; `*` = dirty |
 | Cost per line | `$0.018/ln` | Session cost ÷ lines changed. Color-tiered: green <$0.01, yellow <$0.05, red ≥$0.05 (high = inefficient) |
 | Cache hit rate | `cache 98%` | `cache_read / (input + cache_creation + cache_read)` aggregated from the JSONL transcript. Color-tiered: green ≥80%, yellow ≥50%, dim below |
